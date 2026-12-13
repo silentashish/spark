@@ -92,6 +92,40 @@ if [[ "${PX_ENV_SKIP_DOTENV:-0}" != "1" && -f "$PROJECT_ROOT/.env" ]]; then
     unset _px_names _px_vals _px_i _px_name
 fi
 
+# Fork: on a car whose servos are not mounted at SunFounder's zero, put the
+# measured-calibration wrapper ahead of SunFounder's `picarx` (hwshim/picarx).
+if [[ "${PX_PICARX_SHIM:-0}" == "1" ]]; then
+    PYTHONPATH="$(append_path "$PYTHONPATH" "$PROJECT_ROOT/hwshim")"
+    export PYTHONPATH
+fi
+
+# Fork: many launchers run `/usr/bin/python3 -` (and some daemons are found by
+# that exact command line, so the launchers stay as they are). On a host where
+# robot_hat lives in the project venv rather than system-wide, expose the venv's
+# packages to system Python. Only valid when both are the same Python version.
+if [[ "${PX_VENV_ON_PYTHONPATH:-0}" == "1" ]]; then
+    for _px_site in "$PROJECT_ROOT"/.venv/lib/python3*/site-packages; do
+        [[ -d "$_px_site" ]] || continue
+        if [[ "$(basename "$(dirname "$_px_site")")" == "$(/usr/bin/python3 -c 'import sys; print(f"python{sys.version_info[0]}.{sys.version_info[1]}")')" ]]; then
+            PYTHONPATH="$PYTHONPATH:$_px_site"
+        fi
+    done
+    unset _px_site
+    export PYTHONPATH
+fi
+
+# Fork: read the model key from a private file outside the repo, by name only,
+# so it is never copied into the repo's .env. Nothing else in that file is read.
+_px_secrets="${PX_SECRETS_FILE:-}"
+if [[ -n "$_px_secrets" && -r "$_px_secrets" && -z "${ANTHROPIC_API_KEY:-}" ]]; then
+    _px_key="$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?(ANTHROPIC_API_KEY|CLAUDE_TOKEN)=["'\'']?([^"'\'']*)["'\'']?[[:space:]]*$/\3/p' "$_px_secrets" | head -n1)"
+    if [[ -n "$_px_key" ]]; then
+        export ANTHROPIC_API_KEY="$_px_key"
+    fi
+    unset _px_key
+fi
+unset _px_secrets
+
 if [[ -d "$PROJECT_ROOT/.venv" && -z "${VIRTUAL_ENV:-}" ]]; then
     # shellcheck disable=SC1091
     source "$PROJECT_ROOT/.venv/bin/activate"

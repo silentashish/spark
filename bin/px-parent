@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Parent-only controls for the robot. Every change asks for the parent PIN.
+#
+#   px-parent set-pin                      first-time setup (or change, needs old PIN)
+#   px-parent status                       settings, motion lock, today's usage
+#   px-parent unlock [MINUTES]             allow driving for a while (default from settings)
+#   px-parent lock                         lock driving now
+#   px-parent quiet START_H END_H          quiet hours, local time (e.g. 20 7)
+#   px-parent limits REQUESTS TOKENS       daily model caps
+#   px-parent speed MAX                    wheel speed cap, 0-100
+#   px-parent on | off                     turn all controls on or off
+#   px-parent log [N]                      last N activity entries (default 40)
+set -euo pipefail
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/px-env"
+exec python3 - "$@" <<'PY'
+import getpass
+import json
+import sys
+import time
+
+from pxh import parental as p
+
+args = sys.argv[1:]
+cmd = args[0] if args else "status"
+
+
+def need_pin() -> None:
+    if not p.pin_is_set():
+        sys.exit("No parent PIN yet. Run: px-parent set-pin")
+    for _ in range(3):
+        if p.verify_pin(getpass.getpass("Parent PIN: ")):
+            return
+        print("Wrong PIN.", file=sys.stderr)
+        time.sleep(2)
+    p.log_activity("parent", {"action": "pin_failed", "command": cmd})
+    sys.exit(1)
+
+
+def show_status() -> None:
+    s = p.load_settings()
+    allowed, reason = p.motion_allowed()
+    used = p.usage_today()
+    print(f"controls:      {'ON' if s['enabled'] else 'OFF'}")
+    print(f"driving:       {'allowed' if allowed else 'locked'} ({reason})")
+    print(f"quiet hours:   {s['quiet_start_h']:02d}:00 - {s['quiet_end_h']:02d}:00 local"
+          f"{'  [now quiet]' if p.in_quiet_hours(settings=s) else ''}")
+    print(f"wheel speed:   max {s['max_motor_speed']} / 100")
+    print(f"model today:   {used['requests']} / {s['daily_model_requests']} requests, "
+          f"{used['tokens']} / {s['daily_model_tokens']} tokens")
+    print(f"PIN set:       {'yes' if p.pin_is_set() else 'NO - run px-parent set-pin'}")
+
+
+def set_value(**changes) -> None:
+    s = p.load_settings()
+    s.update(changes)
+    p.save_settings(s)
+    p.log_activity("parent", {"action": "settings", **changes})
+
+
+if cmd == "status":
+    show_status()
+elif cmd == "set-pin":
+    if p.pin_is_set():
+        need_pin()
+    new = getpass.getpass("New PIN (4-12 digits): ")
+    if new != getpass.getpass("Repeat new PIN: "):
+        sys.exit("PINs did not match.")
+    p.set_pin(new)
+    p.log_activity("parent", {"action": "set_pin"})
+    print("PIN saved.")
+elif cmd == "unlock":
+    need_pin()
+    minutes = float(args[1]) if len(args) > 1 else p.load_settings()["default_unlock_minutes"]
+    until = p.unlock_motion(minutes)
+    print(f"Driving unlocked until {time.strftime('%H:%M', time.localtime(until))}"
+          " (quiet hours still apply).")
+elif cmd == "lock":
+    p.lock_motion()   # locking never needs a PIN
+    print("Driving locked.")
+elif cmd == "quiet" and len(args) == 3:
+    need_pin()
+    start, end = int(args[1]), int(args[2])
+    if not (0 <= start <= 23 and 0 <= end <= 23):
+        sys.exit("Hours must be 0-23.")
+    set_value(quiet_start_h=start, quiet_end_h=end)
+    show_status()
+elif cmd == "limits" and len(args) == 3:
+    need_pin()
+    set_value(daily_model_requests=int(args[1]), daily_model_tokens=int(args[2]))
+    show_status()
+elif cmd == "speed" and len(args) == 2:
+    need_pin()
+    set_value(max_motor_speed=max(0, min(100, int(args[1]))))
+    show_status()
+elif cmd in ("on", "off"):
+    if cmd == "off":
+        need_pin()
+    set_value(enabled=(cmd == "on"))
+    show_status()
+elif cmd == "log":
+    need_pin()
+    for e in p.read_activity(int(args[1]) if len(args) > 1 else 40):
+        ts = e.pop("ts", "")
+        kind = e.pop("kind", "")
+        print(f"{ts}  {kind:8s} {json.dumps(e, ensure_ascii=False)}")
+else:
+    print(__doc__ or "", end="")
+    sys.exit("usage: px-parent status|set-pin|unlock [MIN]|lock|quiet S E|limits R T|speed N|on|off|log [N]")
+PY

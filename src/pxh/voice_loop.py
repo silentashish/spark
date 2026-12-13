@@ -1343,6 +1343,12 @@ def execute_tool(tool: str, env_overrides: Dict[str, str], dry_mode: bool, timeo
         env[key] = value
     # Inject persona voice settings if a persona is active in session
     session_persona = load_session().get("persona") or ""
+    try:
+        from . import parental
+        if parental.enabled() and session_persona.lower() not in parental.ALLOWED_PERSONAS:
+            session_persona = "spark"
+    except Exception:  # noqa: BLE001 - fail closed to the child persona
+        session_persona = "spark"
     if session_persona and session_persona in PERSONA_VOICE_ENV:
         for k, v in PERSONA_VOICE_ENV[session_persona].items():
             env[k] = v
@@ -1407,6 +1413,13 @@ def supervisor_loop(args: argparse.Namespace) -> None:
             heartbeat_val[0] = time.monotonic()
         # Use persona prompt if one is active in session
         active_persona = (session.get("persona") or "").lower().strip()
+        try:
+            from . import parental
+            if parental.enabled() and active_persona not in parental.ALLOWED_PERSONAS:
+                parental.log_activity("blocked", {"what": "persona", "persona": active_persona})
+                active_persona = "spark"
+        except Exception:  # noqa: BLE001 - fail closed to the child persona
+            active_persona = "spark"
         if active_persona and active_persona in PERSONA_PROMPTS:
             persona_prompt_path = PERSONA_PROMPTS[active_persona]
             if persona_prompt_path.exists():
@@ -1480,6 +1493,22 @@ def supervisor_loop(args: argparse.Namespace) -> None:
         except VoiceLoopError as exc:
             print(f"[voice-loop] Invalid action: {exc}")
             continue
+
+        # Parental controls (fork): record what was heard and chosen, and turn
+        # a blocked tool (adult persona, publishing, locked wheels) into a kind
+        # spoken refusal instead of running it.
+        try:
+            from . import parental
+            allowed, refusal = parental.gate_tool(tool, active_persona)
+            parental.log_activity("heard", {
+                "text": user_text[:500], "tool": tool,
+                **({"blocked": refusal} if not allowed else {}),
+            })
+        except Exception as exc:  # noqa: BLE001 - fail closed on a gate error
+            allowed, refusal = False, "Sorry, I can't do that right now."
+            print(f"[voice-loop] parental gate error: {exc}", file=sys.stderr)
+        if not allowed:
+            tool, env_overrides = "tool_voice", {"PX_TEXT": refusal}
 
         with heartbeat_lock:
             heartbeat_val[0] = time.monotonic()

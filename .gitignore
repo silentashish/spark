@@ -122,3 +122,7 @@ state/alive_heartbeat.json
 # .env.* matches .env.example, which is tracked and must remain so.
 .env.*
 !.env.example
+
+# Fork: parental controls state (child activity log, PIN hash, usage) - never commit
+state/parental/
+state/picar-x.conf

@@ -67,6 +67,43 @@ CIRCUIT_OPEN_S = 300.0
 #      credential to be copied or renamed anywhere.
 _API_KEY_VARS = ("PX_M5_SPARK_API_KEY", "OLLAMA_API_KEY", "OLLAMA_CLOUD_API_KEY")
 
+# Fork addition: the Anthropic Messages API as a second provider for this tier.
+# Selected by PX_M5_SPARK_PROVIDER=anthropic, or by pointing PX_M5_SPARK_HOST at
+# api.anthropic.com. The key is read from the environment only, never stored.
+_ANTHROPIC_KEY_VARS = ("ANTHROPIC_API_KEY", "CLAUDE_TOKEN")
+ANTHROPIC_VERSION = "2023-06-01"
+ANTHROPIC_MAX_TOKENS = int(os.environ.get("PX_M5_SPARK_MAX_TOKENS", "1024"))
+
+
+def provider() -> str:
+    explicit = os.environ.get("PX_M5_SPARK_PROVIDER", "").strip().lower()
+    if explicit:
+        return explicit
+    return "anthropic" if "api.anthropic.com" in M5_HOST else "ollama"
+
+
+def _anthropic_host() -> str:
+    return M5_HOST if "anthropic.com" in M5_HOST else "https://api.anthropic.com"
+
+
+def _anthropic_key() -> str:
+    for var in _ANTHROPIC_KEY_VARS:
+        value = os.environ.get(var, "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _image_media_type(b64: str) -> str:
+    head = b64[:16]
+    if head.startswith("iVBOR"):
+        return "image/png"
+    if head.startswith("R0lG"):
+        return "image/gif"
+    if head.startswith("UklG"):
+        return "image/webp"
+    return "image/jpeg"
+
 
 def _read_boot_id() -> str:
     """The kernel's boot id — the same idiom as `memory` and `wake_grant`, for
@@ -172,6 +209,8 @@ def backend_label(host: str | None = None) -> str:
     the cloud bucket and the number that exists to answer "what am I spending"
     answers wrong.
     """
+    if host is None and provider() == "anthropic":
+        return "anthropic"
     return "ollama-local" if is_local_host(host or M5_HOST) else "ollama-m5"
 
 
@@ -394,6 +433,19 @@ def ask_m5(kind: str, prompt: str, system: str, *,
         return _result("bad_response", kind=kind, started=started,
                        error="PX_M5_SPARK_MODEL must name a model explicitly (not auto)")
 
+    # Parental controls (fork): a daily cap on every model call, and kid-safe
+    # rules ahead of every system prompt. A cap hit reads as `busy` so callers
+    # defer instead of opening the circuit.
+    from . import parental
+    budget_ok, budget_reason = parental.model_budget_ok()
+    if not budget_ok:
+        return _result("busy", kind=kind, started=started, error=budget_reason)
+    system = parental.system_prefix() + (system or "")
+
+    if provider() == "anthropic":
+        return _ask_anthropic(kind, prompt, system, mode, started=started,
+                              timeout_s=timeout_s, lock_wait_s=lock_wait_s, images=images)
+
     # Residency borrowing is a property of a local daemon. Asking a hosted host
     # for it is not a degraded answer, it is a wrong question — and it fails as
     # an opaque 401 that opens the five-minute circuit, which is exactly how
@@ -497,6 +549,8 @@ def ask_m5(kind: str, prompt: str, system: str, *,
             _open_circuit("bad_response")
             return _result("bad_response", kind=kind, started=started, model=model,
                            error="M5 returned no usable response")
+        parental.record_model_usage(_count(body.get("prompt_eval_count"))
+                                    + _count(body.get("eval_count")))
         return _result("available", kind=kind, started=started, response=text.strip(),
                        model=str(body.get("model") or model),
                        prompt_eval_count=_count(body.get("prompt_eval_count")),
@@ -506,6 +560,113 @@ def ask_m5(kind: str, prompt: str, system: str, *,
             lock.release()
         except OSError:
             pass
+
+
+def _ask_anthropic(kind: str, prompt: str, system: str, model: str, *, started: float,
+                   timeout_s: float | None, lock_wait_s: float,
+                   images: list[str] | None) -> M5Result:
+    """One no-tools turn on the Anthropic Messages API, same contract as Ollama's.
+
+    Same single-flight lock, circuit and status classification as the Ollama
+    path, so callers cannot tell the providers apart except by `backend`.
+    """
+    from . import parental
+    key = _anthropic_key()
+    if not key:
+        return _result("bad_response", kind=kind, started=started,
+                       error=f"no Anthropic API key — set {_ANTHROPIC_KEY_VARS[0]} "
+                             f"(or {_ANTHROPIC_KEY_VARS[1]})")
+    if not _ensure_dir():
+        _open_circuit("offline")
+        return _result("offline", kind=kind, started=started, error="M5 state directory unavailable")
+    lock = FileLock(str(m5_lock_path()))
+    try:
+        lock.acquire(timeout=max(0.0, lock_wait_s))
+    except (FileLockTimeout, OSError):
+        return _result("busy", kind=kind, started=started, error="M5 SPARK model busy")
+    try:
+        circuit = circuit_summary()
+        if circuit.get("boot_id") == _BOOT_ID and \
+                time.monotonic() < float(circuit.get("open_until_monotonic", 0)):
+            status = circuit.get("status")
+            if status in ("timeout", "offline", "bad_response"):
+                return _result(status, kind=kind, started=started, error="M5 circuit open")
+
+        content: list[dict] = [
+            {"type": "image", "source": {"type": "base64",
+                                         "media_type": _image_media_type(img), "data": img}}
+            for img in (images or [])
+        ]
+        content.append({"type": "text", "text": prompt})
+        request_body: dict = {
+            "model": model,
+            "max_tokens": ANTHROPIC_MAX_TOKENS,
+            "messages": [{"role": "user", "content": content}],
+        }
+        if system:
+            request_body["system"] = system
+        request = urllib.request.Request(
+            f"{_anthropic_host()}/v1/messages", data=json.dumps(request_body).encode(),
+            headers={"Content-Type": "application/json", "x-api-key": key,
+                     "anthropic-version": ANTHROPIC_VERSION},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_s or M5_TIMEOUT_S) as response:
+                body = json.loads(response.read())
+        except (TimeoutError, socket.timeout) as exc:
+            _open_circuit("timeout")
+            return _result("timeout", kind=kind, started=started, error=str(exc), model=model)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 529:   # Anthropic "overloaded": occupancy, not an outage
+                return _result("busy", kind=kind, started=started, model=model,
+                               error=f"HTTP 529: {_http_error_detail(exc)}")
+            return _http_error_result(exc, kind, started, model)
+        except urllib.error.URLError as exc:
+            if isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
+                _open_circuit("timeout")
+                return _result("timeout", kind=kind, started=started, error=str(exc), model=model)
+            _open_circuit("offline")
+            return _result("offline", kind=kind, started=started, error=str(exc), model=model)
+        except (OSError, ValueError) as exc:
+            _open_circuit("bad_response")
+            return _result("bad_response", kind=kind, started=started, error=str(exc), model=model)
+
+        blocks = body.get("content") if isinstance(body, dict) else None
+        text = "".join(b.get("text", "") for b in (blocks or [])
+                       if isinstance(b, dict) and b.get("type") == "text")
+        if not text.strip():
+            _open_circuit("bad_response")
+            return _result("bad_response", kind=kind, started=started, model=model,
+                           error=f"Anthropic returned no text (stop_reason="
+                                 f"{body.get('stop_reason') if isinstance(body, dict) else None})")
+        usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+        tokens_in = _count(usage.get("input_tokens"))
+        tokens_out = _count(usage.get("output_tokens"))
+        parental.record_model_usage(tokens_in + tokens_out)
+        return _result("available", kind=kind, started=started, response=text.strip(),
+                       model=str(body.get("model") or model),
+                       prompt_eval_count=tokens_in, eval_count=tokens_out)
+    finally:
+        try:
+            lock.release()
+        except OSError:
+            pass
+
+
+def _probe_anthropic(model: str, timeout_s: float) -> str:
+    key = _anthropic_key()
+    if not key:
+        return f"⚠ cognition tier: no Anthropic API key (set {_ANTHROPIC_KEY_VARS[0]})"
+    request = urllib.request.Request(
+        f"{_anthropic_host()}/v1/models/{urllib.parse.quote(model)}",
+        headers={"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_s):
+            return f"✓ cognition tier: Anthropic model '{model}' available"
+    except urllib.error.HTTPError as exc:
+        return f"⚠ cognition tier: Anthropic model '{model}' check failed (HTTP {exc.code})"
+    except Exception as exc:  # noqa: BLE001 - a probe reports, it never raises
+        return f"⚠ cognition tier unreachable at startup: {exc}"
 
 
 def probe(timeout_s: float = 5.0) -> str:
@@ -519,6 +680,8 @@ def probe(timeout_s: float = 5.0) -> str:
     model = configured_model()
     if model is None:
         return "⚠ cognition tier: PX_M5_SPARK_MODEL must name a model explicitly (not auto)"
+    if provider() == "anthropic":
+        return _probe_anthropic(model, timeout_s)
 
     # Ask the most specific question first: a mode that cannot work where it
     # is pointed is a stronger diagnosis than a credential that is missing.

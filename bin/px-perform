@@ -72,7 +72,24 @@ def ease_servos(px, from_pan: int, from_tilt: int, to_pan: int, to_tilt: int, du
 
 
 def speak_text(text: str, rate: str = "150") -> None:
-    """Run espeak → aplay pipeline (no sudo needed)."""
+    """Speak one line.
+
+    Fork: route through bin/tool-voice when parental controls are on, so a
+    performance's lines are screened, logged and subject to quiet hours like
+    every other line, and use the robot's configured player.
+    """
+    try:
+        sys.path.insert(0, str(Path(os.environ.get("PROJECT_ROOT", ".")) / "src"))
+        from pxh import parental
+        use_tool_voice = parental.enabled() or bool(os.environ.get("PX_VOICE_PLAYER"))
+    except Exception:  # noqa: BLE001 - fail closed: never speak unscreened
+        use_tool_voice = True
+    if use_tool_voice:
+        tool_voice = Path(os.environ.get("PROJECT_ROOT", ".")) / "bin" / "tool-voice"
+        env = {**os.environ, "PX_TEXT": text}
+        subprocess.run([str(tool_voice)], env=env, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+        return
     if not shutil.which("espeak"):
         log("espeak not found — skipping speech")
         return
