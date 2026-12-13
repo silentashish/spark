@@ -118,3 +118,14 @@ def test_other_profiles_keep_upstream_tools(monkeypatch):
     from pxh import voice_loop as vl
     monkeypatch.delenv("PX_PROFILE", raising=False)
     assert vl.disabled_tools() == frozenset()
+
+
+def test_companion_utterance_ends_after_one_call_unless_data_came_back(monkeypatch):
+    from pxh import voice_loop as vl
+    assert vl.utterance_done("tool_voice", 0)
+    assert vl.utterance_done("tool_describe_scene", 0)   # speaks for itself
+    assert vl.utterance_done("tool_sonar", 1)            # failed: spoken notice, stop
+    assert not vl.utterance_done("tool_sonar", 0)        # reading must be reported
+    assert "camera" in vl.failure_line("tool_describe_scene")
+    assert vl.failure_line("tool_nonexistent") == "Sorry, that didn't work."
+    assert vl.REPORT_BACK_TOOLS <= vl.ALLOWED_TOOLS

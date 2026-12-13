@@ -101,6 +101,34 @@ def disabled_tools() -> frozenset:
         return FORK_DISABLED_TOOLS
     return frozenset()
 
+
+# Fork (companion): tools whose result the model must hear before Spark can
+# answer. Everything else is complete on its own, so the utterance ends after
+# one model call instead of paying a second call that answers "idle".
+REPORT_BACK_TOOLS = frozenset({"tool_sonar", "tool_status", "tool_face", "tool_photograph"})
+
+_FAILURE_LINES = {
+    "tool_describe_scene": "Sorry, my camera isn't working right now.",
+    "tool_photograph": "Sorry, my camera isn't working right now.",
+    "tool_face": "Sorry, I couldn't turn to face anything just now.",
+    "tool_play_sound": "Sorry, my sound effects aren't working right now.",
+    "tool_sonar": "Sorry, my distance sensor isn't responding.",
+}
+
+
+def companion_profile() -> bool:
+    return os.environ.get("PX_PROFILE", "").strip().lower() == "companion"
+
+
+def failure_line(tool: str) -> str:
+    """What Spark says when a tool fails, so a failure is never silent."""
+    return _FAILURE_LINES.get(tool, "Sorry, that didn't work.")
+
+
+def utterance_done(tool: str, rc_tool: int) -> bool:
+    """Companion profile: True when this utterance needs no further model call."""
+    return rc_tool != 0 or tool not in REPORT_BACK_TOOLS
+
 # Semantic effect of each tool, for pxh.policy. Exhaustive per ALLOWED_TOOLS
 # and deliberately without a default, so a new tool fails
 # test_voice_effect_table_is_exhaustive until someone classifies it.
@@ -1618,6 +1646,15 @@ def supervisor_loop(args: argparse.Namespace) -> None:
             )
         except Exception:
             print("[voice-loop] failed to record conversation turn", file=sys.stderr)
+
+        if companion_profile():
+            if rc_tool != 0 and tool != "tool_voice":
+                try:
+                    execute_tool("tool_voice", {"PX_TEXT": failure_line(tool)}, args.dry_run)
+                except VoiceLoopError as exc:
+                    print(f"[voice-loop] failure notice not spoken: {exc}")
+            if utterance_done(tool, rc_tool):
+                break
 
         if args.exit_on_stop and tool == "tool_stop" and rc_tool == 0:
             print("[voice-loop] Stop command acknowledged. Exiting loop.")

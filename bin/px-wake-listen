@@ -858,6 +858,10 @@ def _stop_alive() -> int | None:
     if not _gpio_guard.acquire():
         log("_stop_alive: GPIO already leased by another live owner")
         return None
+    # Fork: tools run during this turn (camera, emote) inherit the lease
+    # instead of finding it "already leased" by their own parent.
+    if _gpio_guard.lease is not None:
+        os.environ["PX_GPIO_LEASE_ID"] = _gpio_guard.lease.lease_id
     pid = _alive_pid()
     if pid:
         log(f"pausing px-alive (pid={pid}) for voice turn")
@@ -900,6 +904,7 @@ def _restart_alive(had_alive: int | None = 1) -> None:
     the systemctl call itself is skipped when there was nothing to hand back.
     """
     _gpio_guard.release()
+    os.environ.pop("PX_GPIO_LEASE_ID", None)
     if not had_alive:
         return
     log("restarting px-alive")
