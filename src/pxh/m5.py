@@ -433,15 +433,6 @@ def ask_m5(kind: str, prompt: str, system: str, *,
         return _result("bad_response", kind=kind, started=started,
                        error="PX_M5_SPARK_MODEL must name a model explicitly (not auto)")
 
-    # Parental controls (fork): a daily cap on every model call, and kid-safe
-    # rules ahead of every system prompt. A cap hit reads as `busy` so callers
-    # defer instead of opening the circuit.
-    from . import parental
-    budget_ok, budget_reason = parental.model_budget_ok()
-    if not budget_ok:
-        return _result("busy", kind=kind, started=started, error=budget_reason)
-    system = parental.system_prefix() + (system or "")
-
     if provider() == "anthropic":
         return _ask_anthropic(kind, prompt, system, mode, started=started,
                               timeout_s=timeout_s, lock_wait_s=lock_wait_s, images=images)
@@ -549,8 +540,6 @@ def ask_m5(kind: str, prompt: str, system: str, *,
             _open_circuit("bad_response")
             return _result("bad_response", kind=kind, started=started, model=model,
                            error="M5 returned no usable response")
-        parental.record_model_usage(_count(body.get("prompt_eval_count"))
-                                    + _count(body.get("eval_count")))
         return _result("available", kind=kind, started=started, response=text.strip(),
                        model=str(body.get("model") or model),
                        prompt_eval_count=_count(body.get("prompt_eval_count")),
@@ -570,7 +559,6 @@ def _ask_anthropic(kind: str, prompt: str, system: str, model: str, *, started: 
     Same single-flight lock, circuit and status classification as the Ollama
     path, so callers cannot tell the providers apart except by `backend`.
     """
-    from . import parental
     key = _anthropic_key()
     if not key:
         return _result("bad_response", kind=kind, started=started,
@@ -603,8 +591,16 @@ def _ask_anthropic(kind: str, prompt: str, system: str, model: str, *, started: 
             "max_tokens": ANTHROPIC_MAX_TOKENS,
             "messages": [{"role": "user", "content": content}],
         }
+        effort = os.environ.get("PX_M5_SPARK_EFFORT", "low").strip().lower()
+        if effort:
+            request_body["output_config"] = {"effort": effort}
         if system:
-            request_body["system"] = system
+            # The system prompt is the stable part of every call (persona and
+            # rules); everything that changes per turn travels in the user
+            # message. Marking it cacheable makes repeat calls cheaper and
+            # faster. Below the model's minimum prefix it simply isn't cached.
+            request_body["system"] = [{"type": "text", "text": system,
+                                       "cache_control": {"type": "ephemeral"}}]
         request = urllib.request.Request(
             f"{_anthropic_host()}/v1/messages", data=json.dumps(request_body).encode(),
             headers={"Content-Type": "application/json", "x-api-key": key,
@@ -642,7 +638,10 @@ def _ask_anthropic(kind: str, prompt: str, system: str, model: str, *, started: 
         usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
         tokens_in = _count(usage.get("input_tokens"))
         tokens_out = _count(usage.get("output_tokens"))
-        parental.record_model_usage(tokens_in + tokens_out)
+        # Cached prefix tokens are reported separately; count them as input so
+        # the token log still answers "how much did this turn read".
+        tokens_in += _count(usage.get("cache_read_input_tokens")) \
+            + _count(usage.get("cache_creation_input_tokens"))
         return _result("available", kind=kind, started=started, response=text.strip(),
                        model=str(body.get("model") or model),
                        prompt_eval_count=tokens_in, eval_count=tokens_out)

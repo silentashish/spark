@@ -123,6 +123,5 @@ state/alive_heartbeat.json
 .env.*
 !.env.example
 
-# Fork: parental controls state (child activity log, PIN hash, usage) - never commit
-state/parental/
+# Fork: written by hwshim/picarx
 state/picar-x.conf

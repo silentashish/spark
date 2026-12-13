@@ -75,37 +75,6 @@ def main() -> int:
         print(json.dumps(payload))
         return 1
 
-    # Parental controls (fork): screen every line before it can be spoken,
-    # and keep a private record of what the robot said. A screened line is
-    # replaced with a safe one rather than dropped, so the child is not left
-    # in silence wondering what happened.
-    try:
-        from pxh import parental
-        # Screen on every entry, including the re-entry after a persona
-        # rephrase: the rephrased line is new text that nobody has checked.
-        if parental.enabled() and parental.in_quiet_hours() \
-                and os.environ.get("PX_PARENTAL_QUIET_EXEMPT") != "1":
-            parental.log_activity("blocked", {"what": "speech", "reason": "quiet hours",
-                                              "text": text[:200]})
-            payload = {"status": "suppressed", "reason": "parental_quiet_hours"}
-            _log_voice(payload)
-            print(json.dumps(payload))
-            return 0
-        original = text
-        text, screen_reason = parental.screen_text(text)
-        if parental.enabled() and os.environ.get("PX_PERSONA", "").lower() not in parental.ALLOWED_PERSONAS:
-            os.environ["PX_PERSONA"] = "spark"
-        if screen_reason or not os.environ.get("_PX_VOICE_PERSONA_DONE"):
-            parental.log_activity("said", {
-                "text": original[:500],
-                **({"replaced_with": text, "reason": screen_reason} if screen_reason else {}),
-            })
-    except Exception as exc:  # noqa: BLE001 - fail closed: say nothing unscreened
-        payload = {"status": "blocked", "reason": f"parental_screen_error: {exc}"}
-        _log_voice(payload)
-        print(json.dumps(payload))
-        return 1
-
     # Content safety filter — refuse to speak dangerous how-to content
     if _is_dangerous(text):
         payload = {"status": "blocked", "reason": "content_filter", "text": text[:100]}

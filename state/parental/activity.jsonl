@@ -1,0 +1,8 @@
+{"ts": "2026-12-13T12:31:51-06:00", "kind": "said", "text": "Starting diagnostics dry run"}
+{"ts": "2026-12-13T12:31:51-06:00", "kind": "said", "text": "Running status check"}
+{"ts": "2026-12-13T12:31:51-06:00", "kind": "said", "text": "Status check complete"}
+{"ts": "2026-12-13T12:31:51-06:00", "kind": "said", "text": "Ultrasonic sensor unavailable"}
+{"ts": "2026-12-13T12:31:51-06:00", "kind": "said", "text": "Speaker diagnostic"}
+{"ts": "2026-12-13T12:31:51-06:00", "kind": "said", "text": "Diagnostics complete: ultrasonic unavailable"}
+{"ts": "2026-12-13T12:31:52-06:00", "kind": "said", "text": "Demo"}
+{"ts": "2026-12-13T12:31:55-06:00", "kind": "said", "text": "Dance complete"}

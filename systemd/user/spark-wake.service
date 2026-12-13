@@ -17,7 +17,8 @@ RuntimeDirectory=spark/wake
 Environment=PX_WAKE_GRANT_DIR=%t/spark/wake
 Environment=PULSE_SERVER=unix:%t/pulse/native
 Environment=PATH=%h/.local/bin:%h/spark/.venv/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/spark/bin/px-wake-listen
+# Chimes on the Robot HAT speaker: ALSA "default" is HDMI on this Pi (error 524).
+ExecStart=%h/spark/bin/px-wake-listen --aplay-device plughw:CARD=sndrpihifiberry,DEV=0 --whisper-model %h/spark/models/whisper/small.en
 Restart=always
 RestartSec=10
 KillMode=control-group

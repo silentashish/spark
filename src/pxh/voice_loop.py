@@ -72,6 +72,35 @@ ALLOWED_TOOLS = {
     "tool_announce",
 }
 
+# Fork: this robot is a general companion for one adult, not upstream's child
+# companion. These tools stay defined (upstream's tables and tests cover them)
+# but are refused at dispatch and never offered in the prompt: the alternate
+# personas, the child-support protocols (routines, check-ins, the quiet-mode
+# meltdown protocol, breathing, dopamine menu, sensory checks, repair), and
+# integrations that belong to the upstream household (calendar and sheet
+# logging, the Nest announcer, Frigate, the blog, starting the network API,
+# and the Tasmanian weather feed).
+FORK_DISABLED_TOOLS = frozenset({
+    "tool_chat", "tool_chat_vixen",
+    "tool_routine", "tool_checkin", "tool_celebrate", "tool_transition",
+    "tool_quiet", "tool_breathe", "tool_dopamine_menu", "tool_sensory_check",
+    "tool_repair",
+    "tool_gws_calendar", "tool_gws_sheets_log", "tool_announce",
+    "tool_frigate_events", "tool_blog", "tool_research", "tool_compose",
+    "tool_api_start", "tool_api_stop",
+    # Hard-wired to a Bureau of Meteorology station in Tasmania.
+    "tool_weather",
+})
+
+
+
+def disabled_tools() -> frozenset:
+    """Tools refused at dispatch. Only under PX_PROFILE=companion (this robot);
+    any other profile keeps upstream's behaviour, and upstream's tests with it."""
+    if os.environ.get("PX_PROFILE", "").strip().lower() == "companion":
+        return FORK_DISABLED_TOOLS
+    return frozenset()
+
 # Semantic effect of each tool, for pxh.policy. Exhaustive per ALLOWED_TOOLS
 # and deliberately without a default, so a new tool fails
 # test_voice_effect_table_is_exhaustive until someone classifies it.
@@ -544,8 +573,8 @@ def build_model_prompt(system_prompt: str, state: Dict[str, Any], user_text: str
     # Obi to go to bed at midday. This line must come before any timestamps.
     context_sections = [
         f"Current local time: {local_time_line()}",
-        "All 'Z'-suffixed timestamps below are UTC, roughly 10 hours behind "
-        "the local clock — never read them as local time.",
+        "All 'Z'-suffixed timestamps below are UTC, not the local clock "
+        "(the offset is shown above) — never read them as local time.",
         "Current highlights:",
         json.dumps(highlights, indent=2),
     ]
@@ -568,7 +597,7 @@ def build_model_prompt(system_prompt: str, state: Dict[str, Any], user_text: str
     if _active_persona in ("", "spark"):
         person_facts = people.person_context(user_text)
         if person_facts:
-            context_sections.append("What you know about Obi (told to you directly — attribution matters):")
+            context_sections.append("What you know about Ashish (told to you directly — attribution matters):")
             context_sections.append(person_facts)
 
     # Inject inner thoughts from px-mind — use persona-scoped file to prevent cross-persona leakage
@@ -750,8 +779,8 @@ VOICE_TURN_LOCK_WAIT_S = float(os.environ.get("PX_VOICE_TURN_LOCK_WAIT_S", "5"))
 # and the behaviour was a lie to the person standing there, which no assertion
 # about JSON shape would have caught.
 VOICE_TURN_SYSTEM = (
-    "You are SPARK: a small PiCar-X robot in a house in Tasmania's Huon Valley, "
-    "built by Adrian and his son Obi, and someone has just spoken to you.\n\n"
+    "You are SPARK: a small PiCar-X robot that lives with Ashish, who built it, "
+    "and Ashish has just spoken to you.\n\n"
     "Answer by *doing*, not by narrating. Return exactly one JSON object of the "
     'form {"tool": ..., "params": {...}} that carries out your reply, and '
     "nothing else. Never describe what you are about to do, never say you are "
@@ -807,7 +836,8 @@ def command_backend_label(codex_cmd: str) -> str:
     return f"command:{name or 'unknown'}"
 
 
-def run_voice_turn(prompt: str, attempts: int = 2) -> Tuple[int, str, str, str]:
+def run_voice_turn(prompt: str, attempts: int = 2,
+                   persona_prompt: str = "") -> Tuple[int, str, str, str]:
     """One conversation turn on the cognition tier.
 
     Returns run_codex's (rc, stdout, stderr) shape **plus the token-log bucket
@@ -851,7 +881,10 @@ def run_voice_turn(prompt: str, attempts: int = 2) -> Tuple[int, str, str, str]:
             result = m5.ask_m5(
                 VOICE_TURN_KIND,
                 prompt + "\n\n" + VOICE_TURN_RESPOND_WITH + "\n",
-                VOICE_TURN_SYSTEM,
+                # Fork: the persona rides in the system prompt, which is the
+                # stable, cacheable part of the call; per-turn context stays
+                # in the message.
+                VOICE_TURN_SYSTEM + ("\n\n" + persona_prompt if persona_prompt else ""),
                 timeout_s=VOICE_TURN_DEADLINE_S,
                 lock_wait_s=VOICE_TURN_LOCK_WAIT_S,
             )
@@ -952,6 +985,8 @@ def validate_action(action: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     requested_tool = action.get("tool")
     if requested_tool not in ALLOWED_TOOLS:
         raise VoiceLoopError(f"unsupported tool requested: {requested_tool}")
+    if requested_tool in disabled_tools():
+        raise VoiceLoopError(f"tool not available on this robot: {requested_tool}")
 
     params = action.get("params", {})
     if not isinstance(params, dict):
@@ -1343,12 +1378,6 @@ def execute_tool(tool: str, env_overrides: Dict[str, str], dry_mode: bool, timeo
         env[key] = value
     # Inject persona voice settings if a persona is active in session
     session_persona = load_session().get("persona") or ""
-    try:
-        from . import parental
-        if parental.enabled() and session_persona.lower() not in parental.ALLOWED_PERSONAS:
-            session_persona = "spark"
-    except Exception:  # noqa: BLE001 - fail closed to the child persona
-        session_persona = "spark"
     if session_persona and session_persona in PERSONA_VOICE_ENV:
         for k, v in PERSONA_VOICE_ENV[session_persona].items():
             env[k] = v
@@ -1413,13 +1442,6 @@ def supervisor_loop(args: argparse.Namespace) -> None:
             heartbeat_val[0] = time.monotonic()
         # Use persona prompt if one is active in session
         active_persona = (session.get("persona") or "").lower().strip()
-        try:
-            from . import parental
-            if parental.enabled() and active_persona not in parental.ALLOWED_PERSONAS:
-                parental.log_activity("blocked", {"what": "persona", "persona": active_persona})
-                active_persona = "spark"
-        except Exception:  # noqa: BLE001 - fail closed to the child persona
-            active_persona = "spark"
         if active_persona and active_persona in PERSONA_PROMPTS:
             persona_prompt_path = PERSONA_PROMPTS[active_persona]
             if persona_prompt_path.exists():
@@ -1428,7 +1450,11 @@ def supervisor_loop(args: argparse.Namespace) -> None:
                 current_prompt = system_prompt
         else:
             current_prompt = system_prompt
-        prompt = build_model_prompt(current_prompt, session, user_text)
+        if args.backend == "tier":
+            # Fork: persona goes to the (cached) system prompt, context to the message.
+            prompt = build_model_prompt("", session, user_text).lstrip()
+        else:
+            prompt = build_model_prompt(current_prompt, session, user_text)
         prompt_excerpt = prompt[:800]
 
         with heartbeat_lock:
@@ -1436,7 +1462,7 @@ def supervisor_loop(args: argparse.Namespace) -> None:
             # watchdog doesn't fire during a legitimately long subprocess.
             heartbeat_val[0] = time.monotonic() + 300.0
         if args.backend == "tier":
-            rc, stdout, stderr, backend = run_voice_turn(prompt)
+            rc, stdout, stderr, backend = run_voice_turn(prompt, persona_prompt=current_prompt)
         else:
             rc, stdout, stderr = run_codex(args.codex_cmd, prompt)
             backend = command_backend_label(args.codex_cmd)
@@ -1493,22 +1519,6 @@ def supervisor_loop(args: argparse.Namespace) -> None:
         except VoiceLoopError as exc:
             print(f"[voice-loop] Invalid action: {exc}")
             continue
-
-        # Parental controls (fork): record what was heard and chosen, and turn
-        # a blocked tool (adult persona, publishing, locked wheels) into a kind
-        # spoken refusal instead of running it.
-        try:
-            from . import parental
-            allowed, refusal = parental.gate_tool(tool, active_persona)
-            parental.log_activity("heard", {
-                "text": user_text[:500], "tool": tool,
-                **({"blocked": refusal} if not allowed else {}),
-            })
-        except Exception as exc:  # noqa: BLE001 - fail closed on a gate error
-            allowed, refusal = False, "Sorry, I can't do that right now."
-            print(f"[voice-loop] parental gate error: {exc}", file=sys.stderr)
-        if not allowed:
-            tool, env_overrides = "tool_voice", {"PX_TEXT": refusal}
 
         with heartbeat_lock:
             heartbeat_val[0] = time.monotonic()

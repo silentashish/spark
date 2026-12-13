@@ -17,7 +17,6 @@ This package is put ahead of SunFounder's on ``PYTHONPATH`` by ``bin/px-env``
    calibration, clamped inside each measured window, so no caller can command
    a pulse past a stop;
 3. wraps every servo so even a direct ``.angle()`` call is clamped;
-4. gates the wheels on parental controls and caps their speed.
 
 Calibration source: picar-x docs/01-hardware-inventory.md (2026-12-06/07).
 Re-measure and edit ``SERVOS`` if a horn or cable is ever moved.
@@ -107,18 +106,6 @@ class SafeServo(_RealServo):
 _real.Servo = SafeServo
 
 
-def _parental():
-    try:
-        from pxh import parental
-        return parental
-    except Exception:  # noqa: BLE001 - no pxh means no controls: lock the wheels
-        return None
-
-
-class MotionLocked(PermissionError):
-    pass
-
-
 class Picarx(_real.Picarx):
     def __init__(self, servo_pins=None, *args, config=None, **kwargs):
         servo_pins = servo_pins or [SERVOS["pan"]["pin"], SERVOS["tilt"]["pin"],
@@ -167,24 +154,6 @@ class Picarx(_real.Picarx):
     cam_pan_servo_calibrate = dir_servo_calibrate
     cam_tilt_servo_calibrate = dir_servo_calibrate
 
-    # --- wheels: parental gate and speed cap --------------------------------
-
-    def set_motor_speed(self, motor, speed):
-        if speed:
-            parental = _parental()
-            if parental is None:
-                allowed, reason, cap = False, "parental controls unavailable", 0
-            else:
-                allowed, reason = parental.motion_allowed()
-                cap = parental.max_motor_speed()
-            if not allowed:
-                self.stop()
-                if parental is not None:
-                    parental.log_activity("blocked", {"what": "motor", "reason": reason})
-                raise MotionLocked(f"motion blocked by parental controls: {reason}")
-            speed = max(-cap, min(cap, speed))
-        return super().set_motor_speed(motor, speed)
-
 
 def _ensure_config(path: str) -> None:
     """SunFounder's fileDB shells out to `sudo chmod/chown` when it creates the
@@ -201,4 +170,4 @@ def _ensure_config(path: str) -> None:
 
 
 __version__ = getattr(_real_pkg, "__version__", "unknown")
-__all__ = ["Picarx", "MotionLocked", "SafeServo", "SERVOS"]
+__all__ = ["Picarx", "SafeServo", "SERVOS"]

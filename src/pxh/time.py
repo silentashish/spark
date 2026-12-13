@@ -8,7 +8,13 @@ def utc_timestamp() -> str:
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def local_time_line(tz_name: str = "Australia/Hobart",
+def home_tz_name() -> str:
+    """The robot's home time zone. Fork: PX_TZ, defaulting to upstream's Hobart."""
+    import os
+    return os.environ.get("PX_TZ", "").strip() or "Australia/Hobart"
+
+
+def local_time_line(tz_name: str | None = None,
                     now: _dt.datetime | None = None) -> str:
     """Human-readable current local time, for prompt injection (#301).
 
@@ -19,6 +25,7 @@ def local_time_line(tz_name: str = "Australia/Hobart",
     """
     from zoneinfo import ZoneInfo
 
+    tz_name = tz_name or home_tz_name()
     if now is None:
         now = _dt.datetime.now(_dt.timezone.utc)
     local = now.astimezone(ZoneInfo(tz_name))

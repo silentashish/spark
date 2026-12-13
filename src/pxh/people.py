@@ -78,8 +78,9 @@ HOBART_TZ = ZoneInfo("Australia/Hobart")
 
 FACT_KINDS = ("preference", "relationship", "commitment")
 WRITER_PERSONAS = ("spark",)
-DEFAULT_SUBJECT = "obi"
-SPEAKER_ROLES = ("obi", "user")
+# Fork: the person this robot talks to (PX_PERSON_SUBJECT); upstream: "obi".
+DEFAULT_SUBJECT = os.environ.get("PX_PERSON_SUBJECT", "obi").strip().lower() or "obi"
+SPEAKER_ROLES = tuple(dict.fromkeys((DEFAULT_SUBJECT, "obi", "user")))
 
 PEOPLE_LIMIT = 2000
 LOCK_TIMEOUT_S = 10

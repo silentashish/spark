@@ -171,8 +171,14 @@ PERSONAS = {
     },
 }
 # Legacy mapping used for utterance keyword routing
+# Fork: this robot is Spark only. No alternate personas, no "hey vixen" /
+# "talk to gremlin" routing; every conversation goes to Spark.
+PERSONAS = {}
 PERSONA_WAKE = {f"hey {name}": cfg["chat_tool"] for name, cfg in PERSONAS.items()}
 DEFAULT_VOICE_CMD = str(PROJECT_ROOT / "bin" / "run-voice-loop-tier")
+# Fork: model calls per utterance: one action plus follow-ups fed "(continue)".
+# Upstream used 3; 2 keeps a fetch-then-speak pattern and cuts a wasted call.
+VOICE_STEPS_PER_UTTERANCE = os.environ.get("PX_VOICE_STEPS", "2")
 DEFAULT_STT_MODEL = str(PROJECT_ROOT / "models" / "sherpa-onnx-streaming-zipformer-en-2023-06-26")
 DEFAULT_SENSEVOICE_MODEL = str(PROJECT_ROOT / "models" / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17")
 
@@ -1165,7 +1171,18 @@ def run_conversation(initial_text: str, voice_cmd: str, dry: bool,
     one cannot outlive wake_grant.MAX_CONVERSATION_S however chatty the room.
     """
     if not initial_text:
-        log("empty transcript — skipping")
+        log("empty transcript — asking to repeat")
+        # Fork: a wake word followed by nothing usable used to end in silence,
+        # which reads as "it didn't hear me". Say so instead.
+        if not dry:
+            try:
+                subprocess.run(
+                    [str(PROJECT_ROOT / "bin" / "tool-voice")],
+                    env={**os.environ, "PX_TEXT": "Sorry, I didn't catch that. Say hey Spark and try again."},
+                    check=False, capture_output=True, timeout=60,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                log(f"repeat prompt failed: {exc}")
         return
     if dry:
         log(f"dry_run: conversation with {initial_text!r} ({max_turns} turns max)")
@@ -1181,7 +1198,7 @@ def run_conversation(initial_text: str, voice_cmd: str, dry: bool,
             log(f"conversation turn {turn}/{max_turns}: {current_text!r}")
             _refresh_wake_grant(grant_id)
             result = subprocess.run(
-                [voice_cmd, "--max-turns", "3"],
+                [voice_cmd, "--max-turns", VOICE_STEPS_PER_UTTERANCE],
                 input=current_text,
                 text=True,
                 capture_output=False,
@@ -1225,7 +1242,7 @@ def run_conversation(initial_text: str, voice_cmd: str, dry: bool,
                 log("conversation: end phrase — one final turn")
                 _refresh_wake_grant(grant_id)
                 subprocess.run(
-                    [voice_cmd, "--max-turns", "3"],
+                    [voice_cmd, "--max-turns", VOICE_STEPS_PER_UTTERANCE],
                     input=follow_text,
                     text=True,
                     capture_output=False,
@@ -1257,7 +1274,7 @@ def listen_loop(model, args, stt=None, whisper=None, sensevoice=None) -> None:
 
     stream = open_mic_stream(args.mic)
     persona_names = [k.split()[-1] for k in PERSONA_WAKE]
-    log(f"listening for wake word: '{wake_phrase}' or 'hey spark' / 'hey vixen' / 'hey gremlin'")
+    log(f"listening for wake word(s): {', '.join(p for p in all_wake_phrases if p != '[unk]')}")
 
     # Ambient sound tracking for px-mind
     STATE_DIR = Path(os.environ.get("PX_STATE_DIR", PROJECT_ROOT / "state"))
@@ -1453,25 +1470,6 @@ def listen_loop(model, args, stt=None, whisper=None, sensevoice=None) -> None:
                                 text_out = clean_utterance
                                 break
 
-                    # Parental controls (fork): adult personas are unreachable by
-                    # voice. Checked here, per utterance, so a parent turning
-                    # controls off or on takes effect without a restart.
-                    if routed_persona:
-                        try:
-                            from pxh import parental as _parental
-                            _persona_blocked = _parental.enabled()
-                        except Exception:  # noqa: BLE001 - fail closed
-                            _persona_blocked = True
-                        if _persona_blocked:
-                            log(f"persona {routed_persona!r} blocked by parental controls")
-                            try:
-                                _parental.log_activity("blocked", {
-                                    "what": "persona", "persona": routed_persona,
-                                    "text": text_out[:200]})
-                            except Exception:  # noqa: BLE001
-                                pass
-                            routed_persona = None
-
                     if routed_persona:
                         # --- Persona conversation (Claude voice loop + persona prompt) ---
                         run_persona_conversation(
@@ -1623,7 +1621,7 @@ def main(argv) -> int:
         log(f"loading Whisper model {args.whisper_model} ...")
         whisper = load_whisper_model(args.whisper_model)
         if whisper is not None:
-            log("Whisper model loaded (faster-whisper base.en — AU accent support)")
+            log(f"Whisper model loaded ({Path(args.whisper_model).name})")
         else:
             log("Whisper model load failed — will try sherpa-onnx")
 
