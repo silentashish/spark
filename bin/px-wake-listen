@@ -1453,6 +1453,25 @@ def listen_loop(model, args, stt=None, whisper=None, sensevoice=None) -> None:
                                 text_out = clean_utterance
                                 break
 
+                    # Parental controls (fork): adult personas are unreachable by
+                    # voice. Checked here, per utterance, so a parent turning
+                    # controls off or on takes effect without a restart.
+                    if routed_persona:
+                        try:
+                            from pxh import parental as _parental
+                            _persona_blocked = _parental.enabled()
+                        except Exception:  # noqa: BLE001 - fail closed
+                            _persona_blocked = True
+                        if _persona_blocked:
+                            log(f"persona {routed_persona!r} blocked by parental controls")
+                            try:
+                                _parental.log_activity("blocked", {
+                                    "what": "persona", "persona": routed_persona,
+                                    "text": text_out[:200]})
+                            except Exception:  # noqa: BLE001
+                                pass
+                            routed_persona = None
+
                     if routed_persona:
                         # --- Persona conversation (Claude voice loop + persona prompt) ---
                         run_persona_conversation(
