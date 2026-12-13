@@ -1,0 +1,9 @@
+# Fork: triggered by spark-wake-reload.path. The pause lets a multi-file copy
+# finish before the listener comes back up.
+[Unit]
+Description=Restart Spark's listener after a deploy
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 5
+ExecStart=/usr/bin/systemctl --user restart spark-wake.service

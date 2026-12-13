@@ -1,7 +1,8 @@
 # Fork: Spark's wake-word listener as a *user* service on a Trixie/PipeWire Pi
 # where the project lives in ~/spark (not /home/pi/picar-x-hacking).
 # Install: cp to ~/.config/systemd/user/ ; systemctl --user enable --now spark-wake
-# Needs lingering for start at boot: sudo loginctl enable-linger $USER
+# Starts at boot through the desktop autologin; without it, run: sudo loginctl enable-linger $USER
+# Code and .env changes restart it automatically: see spark-wake-reload.path.
 [Unit]
 Description=Spark wake-word listener (hey spark)
 After=pipewire.service pipewire-pulse.service

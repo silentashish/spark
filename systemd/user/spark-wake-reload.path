@@ -1,0 +1,16 @@
+# Fork: restart the listener when its own code or settings change, so a
+# deploy never needs a reboot. Only the listener and .env need this: the voice
+# loop, the prompts and src/pxh are loaded fresh for every utterance.
+# Install: cp spark-wake-reload.{path,service} ~/.config/systemd/user/ ;
+#          systemctl --user enable --now spark-wake-reload.path
+[Unit]
+Description=Restart Spark's listener when its code or settings change
+
+[Path]
+PathChanged=%h/spark/bin/px-wake-listen
+PathChanged=%h/spark/bin/px-env
+PathChanged=%h/spark/.env
+Unit=spark-wake-reload.service
+
+[Install]
+WantedBy=default.target
