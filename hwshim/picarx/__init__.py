@@ -35,8 +35,9 @@ US_PER_DEG = 2000.0 / 180.0
 MARGIN_US = 20.0
 
 # Logical sign conventions (Spark's): negative steer/pan = LEFT, positive tilt = UP.
-# On this car higher microseconds is LEFT for pan and steering and DOWN for tilt,
-# so for all three axes: us = centre - degrees * US_PER_DEG.
+# Observed on this car (2026-12-13): higher microseconds is LEFT for pan, DOWN
+# for tilt, and RIGHT for steering. Pan and tilt use us = centre - deg * US_PER_DEG;
+# steering is mapped per side in set_dir_servo_angle.
 SERVOS = {
     "pan":   {"pin": "P1", "centre": 1575.0, "lo":  800.0, "hi": 2150.0},
     "tilt":  {"pin": "P0", "centre": 2225.0, "lo": 1625.0, "hi": 2425.0},
@@ -142,12 +143,14 @@ class Picarx(_real.Picarx):
         cfg = SERVOS["steer"]
         # Map +/-30 logical onto the measured travel on each side, so a
         # half-turn command is still half of what the linkage allows.
-        if value < 0:   # left = higher us
-            span = (cfg["hi"] - MARGIN_US) - cfg["centre"]
-        else:
+        # Steering sense observed on the car 2026-12-13: higher us = RIGHT
+        # (the picar-x notes said LEFT; the observation wins).
+        if value < 0:   # left = lower us
             span = cfg["centre"] - (cfg["lo"] + MARGIN_US)
+        else:
+            span = (cfg["hi"] - MARGIN_US) - cfg["centre"]
         self._write(self.dir_servo_pin, "steer",
-                    cfg["centre"] - value / STEER_LOGICAL_MAX * span)
+                    cfg["centre"] + value / STEER_LOGICAL_MAX * span)
 
     def set_cam_pan_angle(self, value):
         value = max(self.CAM_PAN_MIN, min(self.CAM_PAN_MAX, float(value)))
